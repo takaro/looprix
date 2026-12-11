@@ -1,0 +1,8 @@
+Upstream: https://github.com/ExistentialAudio/BlackHole commit 6008d29 (v0.7.1), fetched 2026-12-12
+License: GPL-3.0 (see BlackHole/LICENSE)
+
+Changes from upstream (noted as required by GPL-3.0):
+- BlackHole/BlackHole.c: the box name "BlackHole Box" is now built from kDriver_Name (1 line)
+- All other names and identifiers are replaced at build time via constants in build_driver.sh
+- Removed from the vendored copy (not needed to build, and they carry BlackHole branding): Images/, Installer/, Uninstaller/, .github/
+- build_driver.sh drops BlackHole.icns and README.md from the built driver, since the BlackHole name and artwork may not be used for modified builds

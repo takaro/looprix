@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "マイクと楽器の音を Zoom へ送るために使います";
+"NSAudioCaptureUsageDescription" = "Mac で鳴っている音を Zoom へ送るために使います";

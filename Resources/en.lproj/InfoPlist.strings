@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "Used to send your microphone and instruments to Zoom.";
+"NSAudioCaptureUsageDescription" = "Used to send audio playing on your Mac to Zoom.";
