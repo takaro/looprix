@@ -2,10 +2,11 @@
 # Build Looprix and bundle into build/Looprix.app (menu-bar resident, hidden from Dock).
 set -e
 cd "${0:A:h}"
-swift build -c release
+# Universal binary (Apple silicon + Intel)
+swift build -c release --arch arm64 --arch x86_64
 APP=build/Looprix.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS"
-cp .build/release/Looprix "$APP/Contents/MacOS/Looprix"
+cp .build/out/Products/Release/Looprix "$APP/Contents/MacOS/Looprix"
 mkdir -p "$APP/Contents/Resources" && cp -R Resources/*.lproj "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PL
 <?xml version="1.0" encoding="UTF-8"?>
