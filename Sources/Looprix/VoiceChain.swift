@@ -167,25 +167,25 @@ final class VoiceChain: ObservableObject {
 
     // MARK: Engine Integration (from AudioRouter)
 
-    /// List of (plugin, channel count) in order. Use stereo if mono is unsupported; skip if both fail.
-    /// skip: If previous startup failed with this, skip all and use only the conversation path.
-    func unitsForEngine(rate: Double, skip: Bool = false) -> [(AVAudioUnit, AVAudioChannelCount)] {
-        var out: [(AVAudioUnit, AVAudioChannelCount)] = []
-        for s in slots {
-            guard let u = units[s.id] else { continue }
-            if skip { setProblem(s.id, String(localized: "Skipped: the mic couldn't start with this effect chain")); continue }
-            if let ch = Self.channels(u, rate: rate) { out.append((u, ch)); setProblem(s.id, nil) }
-            else { setProblem(s.id, String(localized: "Can't be used on a mono or stereo mic")) }
-        }
-        return out
+    /// Loaded plugins in order. Taken on the main thread and handed to the audio build queue.
+    func loadedUnits() -> [(id: UUID, unit: AVAudioUnit)] {
+        slots.compactMap { s in units[s.id].map { (s.id, $0) } }
     }
 
-    /// Detach from previous engine (must be done before reconfiguration as plugins cannot be shared).
-    func detachAll() {
-        for u in units.values {
-            guard let e = u.engine else { continue }
-            e.disconnectNodeInput(u); e.disconnectNodeOutput(u); e.detach(u)
+    /// List of (plugin, channel count) in order. Use stereo if mono is unsupported; skip if both fail.
+    /// skip: If previous startup failed with this, skip all and use only the conversation path.
+    /// Runs on the audio build queue; what the settings window shows is updated on the main thread.
+    static func unitsForEngine(_ loaded: [(id: UUID, unit: AVAudioUnit)], rate: Double,
+                               skip: Bool = false) -> [(AVAudioUnit, AVAudioChannelCount)] {
+        var out: [(AVAudioUnit, AVAudioChannelCount)] = []
+        var problems: [(UUID, String?)] = []
+        for (id, u) in loaded {
+            if skip { problems.append((id, String(localized: "Skipped: the mic couldn't start with this effect chain"))); continue }
+            if let ch = channels(u, rate: rate) { out.append((u, ch)); problems.append((id, nil)) }
+            else { problems.append((id, String(localized: "Can't be used on a mono or stereo mic"))) }
         }
+        DispatchQueue.main.async { for (id, p) in problems { shared.setProblem(id, p) } }
+        return out
     }
 
     /// Test if plugin can actually be prepared as mono → stereo (some plugins' declarations are unreliable).

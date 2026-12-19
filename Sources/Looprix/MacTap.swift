@@ -132,12 +132,11 @@ final class MacTap {
         guard st == noErr else { stop(); throw NSError(domain: NSOSStatusErrorDomain, code: Int(st), userInfo: [NSLocalizedDescriptionKey: "Aggregate device failed (\(st))"]) }
         aggID = a
 
-        // Tap format (interleaved or separate).
-        var fmtAddr = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
-                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        var asbd = AudioStreamBasicDescription(); size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        AudioObjectGetPropertyData(tap, &fmtAddr, 0, nil, &size, &asbd)
-        sampleRate = asbd.mSampleRate
+        // Rate at which the audio really arrives: that of the aggregate, i.e. of the output device that clocks it.
+        // The format of the tap itself says 48 kHz whatever the device runs at (measured 2026-12-20: at 44.1 kHz
+        // a 1000 Hz tone reached the call at 1086 Hz with 6 dropouts a second).
+        sampleRate = DeviceSettle.value(a, kAudioDevicePropertyNominalSampleRate, 0.0)
+
 
         var pid: AudioDeviceIOProcID?
         st = AudioDeviceCreateIOProcIDWithBlock(&pid, a, queue) { _, inData, _, _, _ in

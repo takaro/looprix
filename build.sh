@@ -18,7 +18,7 @@ cat > "$APP/Contents/Info.plist" <<PL
 <key>CFBundleName</key><string>Looprix</string>
 <key>CFBundleExecutable</key><string>Looprix</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.6.2</string>
+<key>CFBundleShortVersionString</key><string>0.6.5</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSMicrophoneUsageDescription</key><string>Used to send your microphone and instruments to Zoom.</string>

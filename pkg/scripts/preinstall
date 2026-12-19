@@ -1,0 +1,8 @@
+#!/bin/sh
+# Quit a running Looprix first; otherwise "open" after install would just bring back the old copy.
+if pgrep -x Looprix >/dev/null; then
+  pkill -TERM -x Looprix
+  i=0; while pgrep -x Looprix >/dev/null && [ $i -lt 8 ]; do sleep 1; i=$((i+1)); done
+  pkill -KILL -x Looprix 2>/dev/null || true
+fi
+exit 0

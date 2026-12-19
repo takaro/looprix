@@ -22,8 +22,10 @@ final class RingBuffer: @unchecked Sendable {
     /// Underrun count and name for this specific ring (for logging which path failed).
     let count = Atomic<Int>(0)
     let label: String
-    /// List of active rings (accessed only by the UI thread).
-    nonisolated(unsafe) static var all: [WeakRing] = []
+    /// List of active rings. Rings are made on the audio build queue and read by the UI thread.
+    nonisolated(unsafe) private static var all: [WeakRing] = []
+    private static let allLock = NSLock()
+    static var live: [RingBuffer] { allLock.withLock { all.compactMap { $0.ring } } }
 
     init(capacity: Int, maxBuffered: Int = 1920, label: String = "?") {
         self.label = label
@@ -34,8 +36,10 @@ final class RingBuffer: @unchecked Sendable {
         buf.initialize(repeating: 0, count: capacity)
         // Pin to physical memory to prevent audio path from being swapped out during memory pressure.
         mlock(UnsafeRawPointer(buf), capacity * MemoryLayout<Float>.size)
-        RingBuffer.all.removeAll { $0.ring == nil }
-        RingBuffer.all.append(WeakRing(self))
+        RingBuffer.allLock.withLock {
+            RingBuffer.all.removeAll { $0.ring == nil }
+            RingBuffer.all.append(WeakRing(self))
+        }
     }
     deinit {
         munlock(UnsafeRawPointer(buf), cap * MemoryLayout<Float>.size)
@@ -171,61 +175,114 @@ final class ChannelMasks: Sendable {
     let ears = Atomic<UInt64>(~0)
 }
 
-/// Per input device. Distributes conversation/instrument channels to rings every I/O cycle (AVAudioSinkNode).
+/// Per input device. Distributes conversation/instrument channels to rings every I/O cycle.
+/// Reads the device directly instead of through AVAudioEngine: an engine's input node opens the *default* input first
+/// and follows it when it changes, so connecting AirPods opened their microphone and put them in call mode.
 final class DeviceInput {
-    let engine = AVAudioEngine()
     let rate: Double
     let uid: String
     /// Instrument ch (1-indexed). Bit order of masks.
     let instChs: [Int]
     let masks: ChannelMasks
+    private let device: AudioDeviceID
+    private var procID: AudioDeviceIOProcID?
+    private var listener: AudioObjectPropertyListenerBlock?
+    private static let watched = [kAudioDevicePropertyNominalSampleRate, kAudioDevicePropertyStreamConfiguration]
+
+    /// onChange: the device no longer has the rate or channels read here (called on the listener queue).
     init(device: AudioDeviceID, uid: String, voiceCh: Int?, instChs: [Int], voiceRing: RingBuffer?,
-         instRing: RingBuffer?, monRing: RingBuffer?, flags: RenderFlags) throws {
+         instRing: RingBuffer?, monRing: RingBuffer?, flags: RenderFlags, onChange: @escaping () -> Void) throws {
         self.uid = uid
         self.instChs = instChs
+        self.device = device
         let masks = ChannelMasks()
         self.masks = masks
-        try AudioRouter.setDevice(engine.inputNode.audioUnit, device)
         AudioRouter.setBufferFrames(device, 128)
-        let hw = engine.inputNode.inputFormat(forBus: 0)
-        rate = hw.sampleRate
-        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: hw.sampleRate, channels: hw.channelCount)
-        else { throw NSError(domain: "Looprix", code: 2) }
-        let nch = Int(hw.channelCount)
-        let v = voiceCh.map { max(0, min($0, nch) - 1) }
-        let insts = instChs.map { max(0, min($0, nch) - 1) }
-        let mix = Scratch(8192)
-        let mon = Scratch(8192)
-        let sink = AVAudioSinkNode { _, frames, abl in
-            let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: abl))
-            let n = min(Int(frames), mix.count)
-            func ch(_ i: Int) -> UnsafeMutablePointer<Float>? {
-                i < list.count ? list[i].mData?.assumingMemoryBound(to: Float.self) : nil
+        let format = try DeviceSettle.inputFormat(device)
+        rate = format.rate
+        // Device ch → (stream buffer, position in its interleaved frame).
+        let map = format.streams.enumerated().flatMap { b, n in (0..<n).map { (buffer: b, offset: $0) } }
+        let v = voiceCh.map { map[max(0, min($0, map.count) - 1)] }
+        let insts = instChs.map { map[max(0, min($0, map.count) - 1)] }
+        let voice = Scratch(8192), mix = Scratch(8192), mon = Scratch(8192)
+
+        // No queue: runs on the device's own I/O thread.
+        let st = AudioDeviceCreateIOProcIDWithBlock(&procID, device, nil) { _, inData, _, _, _ in
+            let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData))
+            /// Add one ch to a buffer. Returns the number of frames.
+            func add(_ c: (buffer: Int, offset: Int), to out: Scratch) -> Int {
+                guard c.buffer < list.count, let p = list[c.buffer].mData?.assumingMemoryBound(to: Float.self) else { return 0 }
+                let step = Int(list[c.buffer].mNumberChannels)
+                guard c.offset < step else { return 0 }
+                let n = min(Int(list[c.buffer].mDataByteSize) / (MemoryLayout<Float>.size * step), out.count)
+                for i in 0..<n { out.p[i] += p[i * step + c.offset] }
+                return n
             }
-            if let v, let p = ch(v) {
-                if let voiceRing {
-                    voiceRing.write(p, n)
-                    flags.tapFrames.add(n, ordering: .relaxed)
-                    flags.peak.store(RenderFlags.peak(p, n), ordering: .relaxed)
-                }
+            if let v, let voiceRing {
+                for i in 0..<voice.count { voice.p[i] = 0 }
+                let n = add(v, to: voice)
+                voiceRing.write(voice.p, n)
+                flags.tapFrames.add(n, ordering: .relaxed)
+                flags.peak.store(RenderFlags.peak(voice.p, n), ordering: .relaxed)
             }
             if !insts.isEmpty {
                 let cm = masks.call.load(ordering: .relaxed)
                 let em = masks.ears.load(ordering: .relaxed)
-                for i in 0..<n { mix.p[i] = 0; mon.p[i] = 0 }
-                for (k, c) in insts.enumerated() {
-                    guard k < 64, let p = ch(c) else { continue }
-                    if (cm >> UInt64(k)) & 1 == 1 { for i in 0..<n { mix.p[i] += p[i] } }
-                    if (em >> UInt64(k)) & 1 == 1 { for i in 0..<n { mon.p[i] += p[i] } }
+                for i in 0..<mix.count { mix.p[i] = 0; mon.p[i] = 0 }
+                var n = 0
+                if let b = insts.first?.buffer, b < list.count, list[b].mNumberChannels > 0 {
+                    n = min(Int(list[b].mDataByteSize) / (MemoryLayout<Float>.size * Int(list[b].mNumberChannels)), mix.count)
+                }
+                for k in 0..<min(insts.count, 64) {
+                    if (cm >> UInt64(k)) & 1 == 1 { _ = add(insts[k], to: mix) }
+                    if (em >> UInt64(k)) & 1 == 1 { _ = add(insts[k], to: mon) }
                 }
                 instRing?.write(mix.p, n)
                 monRing?.write(mon.p, n)
             }
-            return noErr
         }
-        engine.attach(sink)
-        engine.connect(engine.inputNode, to: sink, format: fmt)
+        guard st == noErr, procID != nil else { throw EngineException(what: "open input", reason: "error \(st)") }
+
+        let streams = format.streams, rate = format.rate
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            let now = DeviceSettle.readInput(device)
+            if now.rate != rate || now.streams != streams { onChange() }
+        }
+        listener = block
+        for sel in Self.watched {
+            var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+            AudioObjectAddPropertyListenerBlock(device, &a, AudioRouter.listenerQueue, block)
+        }
     }
+
+    func start() throws {
+        let st = AudioDeviceStart(device, procID)
+        guard st == noErr else { throw EngineException(what: "start input", reason: "error \(st)") }
+    }
+
+    /// Running in this process.
+    var isRunning: Bool {
+        guard procID != nil else { return false }
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunning, mScope: kAudioObjectPropertyScopeGlobal,
+                                           mElement: kAudioObjectPropertyElementMain)
+        var on: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &a, 0, nil, &size, &on) == noErr && on != 0
+    }
+
+    func stop() {
+        if let listener {
+            for sel in Self.watched {
+                var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+                AudioObjectRemovePropertyListenerBlock(device, &a, AudioRouter.listenerQueue, listener)
+            }
+        }
+        listener = nil
+        if let procID { AudioDeviceStop(device, procID); AudioDeviceDestroyIOProcID(device, procID) }
+        procID = nil
+    }
+
+    deinit { stop() }
 }
 
 /// Copy audio after conversation mic effects to monitoring ring (called during playback).

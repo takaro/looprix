@@ -1,0 +1,8 @@
+#!/bin/sh
+# Make the new audio driver visible, then open Looprix for the user who installed it.
+chown -R root:wheel "/Library/Audio/Plug-Ins/HAL/Looprix.driver"
+killall coreaudiod 2>/dev/null || true
+sleep 2
+u=$(stat -f %Su /dev/console)
+[ -n "$u" ] && [ "$u" != root ] && launchctl asuser "$(id -u "$u")" sudo -u "$u" open "/Applications/Looprix.app" || true
+exit 0

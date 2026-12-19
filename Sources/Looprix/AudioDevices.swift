@@ -19,9 +19,9 @@ final class AudioDevices: ObservableObject {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
                                               mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in DispatchQueue.main.async { self?.refresh() } }
         listener = block
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main, block)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, AudioRouter.listenerQueue, block)
     }
 
     /// Device used as the path to Zoom (Looprix driver). Do not use BlackHole (keep it to one to avoid confusion).
@@ -84,15 +84,20 @@ final class AudioDevices: ObservableObject {
     }
 
     static func channelCount(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Int {
+        streamChannels(id, scope).reduce(0, +)
+    }
+
+    /// Channels in each stream, in the order an I/O proc receives them.
+    static func streamChannels(_ id: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> [Int] {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreamConfiguration,
                                               mScope: scope,
                                               mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
         let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
         defer { raw.deallocate() }
-        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return 0 }
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return [] }
         let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
-        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
+        return list.map { Int($0.mNumberChannels) }
     }
 }

@@ -46,6 +46,8 @@ final class LooprixSettings: ObservableObject {
     @Published var instrumentChannels: Set<String> { didSet { d.set(Array(instrumentChannels), forKey: "instCh") } }
     /// Mac software instrument (SoftInstrument.key format). nil if unused.
     @Published var softInstrumentID: String? { didSet { d.set(softInstrumentID, forKey: "auID") } }
+    /// Sample rate all devices of this Mac are kept at (SampleRateKeeper).
+    @Published var sampleRate: Double { didSet { d.set(sampleRate, forKey: "sampleRate") } }
 
     private init() {
         excludedBundleIDs = Set(d.stringArray(forKey: "excluded") ?? Array(defaultExcluded))
@@ -54,6 +56,8 @@ final class LooprixSettings: ObservableObject {
         voiceChannel = max(1, d.integer(forKey: "voiceCh"))
         instrumentChannels = Set(d.stringArray(forKey: "instCh") ?? [])
         softInstrumentID = d.string(forKey: "auID")
+        let rate = d.double(forKey: "sampleRate")
+        sampleRate = SampleRateKeeper.choices.contains(rate) ? rate : 48000
     }
 
     var isExclusionDefault: Bool { excludedBundleIDs == defaultExcluded && extraApps.isEmpty }
@@ -101,11 +105,7 @@ final class LiveSettings: ObservableObject {
     enum Dest: String { case call, ears }
 
     /// Whether to route from src to dest. Default: conversation to call only, instruments/AU to both, Mac audio to call only.
-    func route(_ src: String, _ dest: Dest) -> Bool {
-        if src == "mac" && dest == .ears { return false }   // OS handles monitoring, so routing here would cause double audio.
-        if let v = routes["\(src)>\(dest.rawValue)"] { return v }
-        return !(src == "voice" && dest == .ears)
-    }
+    func route(_ src: String, _ dest: Dest) -> Bool { RouteTable(routes: routes).route(src, dest) }
 
     func setRoute(_ src: String, _ dest: Dest, _ on: Bool) {
         let key = "\(src)>\(dest.rawValue)"
@@ -120,5 +120,15 @@ final class LiveSettings: ObservableObject {
         voiceFX = d.object(forKey: "voiceFX") as? Bool ?? true
         advanced = d.bool(forKey: "advanced")
         routes = d.dictionary(forKey: "routes") as? [String: Bool] ?? [:]
+    }
+}
+
+/// A copy of the routing table that can be handed to the audio build queue.
+struct RouteTable {
+    let routes: [String: Bool]
+    func route(_ src: String, _ dest: LiveSettings.Dest) -> Bool {
+        if src == "mac" && dest == .ears { return false }   // OS handles monitoring, so routing here would cause double audio.
+        if let v = routes["\(src)>\(dest.rawValue)"] { return v }
+        return !(src == "voice" && dest == .ears)
     }
 }

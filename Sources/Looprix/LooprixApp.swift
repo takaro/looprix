@@ -12,8 +12,16 @@ struct LooprixApp: App {
     @StateObject private var hotkey = GlobalHotKey.shared
 
     init() {
+        Watchdog.launchLine()
+        Watchdog.watchMainThread()
+        // Audio setup comes after the menu icon is up, and the permission check that can wait on a dialog runs off main.
         DispatchQueue.main.async {
-            AudioRouter.shared.start(settings: LooprixSettings.shared, devices: AudioDevices.shared)
+            Watchdog.step("menu bar ready; checking system audio permission")
+            Watchdog.preflightSystemAudio {
+                Watchdog.step("starting audio")
+                AudioRouter.shared.start(settings: LooprixSettings.shared, devices: AudioDevices.shared)
+                Watchdog.step("audio start returned")
+            }
         }
         // For verification: If LOOPRIX_OPEN_SETTINGS=1, open settings window on launch.
         if ProcessInfo.processInfo.environment["LOOPRIX_OPEN_SETTINGS"] == "1" {
@@ -80,7 +88,8 @@ struct LooprixApp: App {
             if live.advanced { Text("Excluded apps: \(settings.excludedBundleIDs.count)") }
             Divider()
             OpenSettingsButton().keyboardShortcut(",")
-            Button("Quit Looprix") { NSApp.terminate(nil) }.keyboardShortcut("q")
+            Button("Zoom Setup Guide…") { ZoomGuide.show() }
+            Button("Quit Looprix") { AudioRouter.shared.armQuitLimit(); NSApp.terminate(nil) }.keyboardShortcut("q")
         } label: {
             Image(nsImage: Self.icon(router))
         }
@@ -94,17 +103,36 @@ struct LooprixApp: App {
 /// Bring app to front after opening to ensure settings window is on top (it was often hidden behind other windows).
 private struct OpenSettingsButton: View {
     @Environment(\.openSettings) private var openSettings
+    nonisolated(unsafe) private static var watched = Set<ObjectIdentifier>()
+    /// When the last titled window closes, return to menu-bar-only (no Dock icon).
+    static func watchClose(_ w: NSWindow) {
+        guard watched.insert(ObjectIdentifier(w)).inserted else { return }
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { _ in
+            watched.remove(ObjectIdentifier(w))
+            DispatchQueue.main.async {
+                if !NSApp.windows.contains(where: { $0.isVisible && $0.styleMask.contains(.titled) }) {
+                    NSApp.setActivationPolicy(.accessory)
+                }
+            }
+        }
+    }
     var body: some View {
         Button("Settings…") {
-            NSApp.activate(ignoringOtherApps: true)
+            // A menu-bar-only app (LSUIElement) is often not allowed to come to the front, so the window opened
+            // behind other apps. Become a regular app while the settings window is open, then go back.
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate()
             openSettings()
-            for delay in [0.05, 0.3] {
+            for delay in [0.05, 0.3, 0.8] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                    NSApp.activate(ignoringOtherApps: true)
-                    for w in NSApp.windows where w.identifier?.rawValue.contains("Settings") == true || w.title.contains("Looprix") {
-                        guard w.isVisible else { continue }
+                    NSApp.activate()
+                    for w in NSApp.windows where w.isVisible && w.styleMask.contains(.titled) {
                         w.makeKeyAndOrderFront(nil)
                         w.orderFrontRegardless()
+                        // With Full Keyboard Access on, the first tab button grabs focus and shows a ring
+                        // that looks like a selection. Start with nothing focused.
+                        if delay == 0.05 { w.makeFirstResponder(nil) }
+                        Self.watchClose(w)
                     }
                 }
             }

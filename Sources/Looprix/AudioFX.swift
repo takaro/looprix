@@ -29,15 +29,15 @@ enum AudioFX {
 
     /// mainMixer → (Apple PeakLimiter) → Output. Returns the inserted limiter.
     @discardableResult
-    static func insertLimiter(_ e: AVAudioEngine) -> AVAudioUnitEffect {
+    static func insertLimiter(_ e: AVAudioEngine) throws -> AVAudioUnitEffect {
         let desc = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter,
                                              componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
         let lim = AVAudioUnitEffect(audioComponentDescription: desc)
         let fmt = e.mainMixerNode.outputFormat(forBus: 0)
         e.attach(lim)
-        e.disconnectNodeOutput(e.mainMixerNode)
-        e.connect(e.mainMixerNode, to: lim, format: fmt)
-        e.connect(lim, to: e.outputNode, format: fmt)
+        try guarded("insert limiter") { e.disconnectNodeOutput(e.mainMixerNode) }
+        try e.link(e.mainMixerNode, to: lim, format: fmt)
+        try e.link(lim, to: e.outputNode, format: fmt)
         // Fast attack and fast release (to prevent unnatural crushing of speech).
         AudioUnitSetParameter(lim.audioUnit, kLimiterParam_AttackTime, kAudioUnitScope_Global, 0, 0.002, 0)
         AudioUnitSetParameter(lim.audioUnit, kLimiterParam_DecayTime, kAudioUnitScope_Global, 0, 0.05, 0)

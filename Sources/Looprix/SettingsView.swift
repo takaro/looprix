@@ -104,16 +104,16 @@ struct InputsPane: View {
 
     var body: some View {
         Form {
-            VoiceSection()
-            if live.advanced { Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Choose a role for each input.").font(.callout)
-                    roleNote("Voice", "The mic you talk into. Sent to the call. Only one. Acoustic guitar or violin? Just play into this mic.")
-                    roleNote("Instrument", "Electric guitar, bass, keyboard, etc. plugged straight into your audio interface. Sent to the call, and also back to your headphones with almost no delay.")
-                    roleNote("Off", "Not used.")
-                }
-            } }
-            SoftInstrumentSection()
+            Section("Input Devices") {
+                if live.advanced {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Choose a role for each input.").font(.callout)
+                        roleNote("Voice", "The mic you talk into. Only one. Acoustic guitar or violin? Just play into this mic.")
+                        roleNote("Instrument", "Electric guitar, bass, keyboard, etc. plugged straight into your audio interface.")
+                        roleNote("Off", "Not used.")
+                    }
+                } else { Text("Choose a role for each input.").font(.callout) }
+            }
             ForEach(devices.inputs) { dev in
                 Section(dev.name) {
                     if dev.name.localizedCaseInsensitiveContains("AirPods") {
@@ -128,6 +128,17 @@ struct InputsPane: View {
                         label: { dev.channels == 1 ? Text("Mic") : Text("Channel \(ch)") }
                         .pickerStyle(.segmented)
                     }
+                }
+            }
+            VoiceSection()
+            SoftInstrumentSection()
+            if live.advanced {
+                Section("Sample Rate") {
+                    Picker("All devices on this Mac", selection: $settings.sampleRate) {
+                        ForEach(SampleRateKeeper.choices, id: \.self) { Text(verbatim: "\(($0 / 1000).formatted()) kHz").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Looprix sets every device to this rate, and sets it back if an app changes it. Devices that do not support it are left as they are. If your DAW project uses another rate, choose that rate here.").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -211,8 +222,9 @@ struct VoiceChainEditor: View {
         .confirmationDialog("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("Remove", role: .destructive) { if let r = removing { chain.remove(r.id) }; removing = nil }
         } message: { Text("Its knob settings are lost too.") }
-        Text("Effects run top to bottom. The default is CASTER's Voice Radio: a gate + compressor (quiets room noise between phrases, evens out loud and soft speech), then an EQ (a little body and clarity). Changes to knobs are kept. Adding, removing or reordering cuts the sound for a moment.")
+        Text("Effects run top to bottom. Adding, removing or reordering cuts the sound for a moment.")
             .font(.caption).foregroundStyle(.secondary)
+            .help(Text("The default is CASTER's Voice Radio: a gate + compressor (quiets room noise between phrases, evens out loud and soft speech), then an EQ (a little body and clarity). Changes to knobs are kept."))
     }
 
     private var makers: [String] { Array(Set(choices.map(\.maker))).sorted() }
@@ -228,8 +240,8 @@ struct SoftInstrumentSection: View {
     @State private var choices = SoftInstrument.available()
 
     var body: some View {
-        Section("Software Instrument (AU)") {
-            Picker("Instrument", selection: $settings.softInstrumentID) {
+        Section("Software Instrument (MIDI Keyboard)") {
+            Picker("Plug-in", selection: $settings.softInstrumentID) {
                 Text("None").tag(String?.none)
                 ForEach(choices) { c in Text("\(c.name) (\(c.maker))").tag(String?.some(c.id)) }
             }
@@ -251,7 +263,7 @@ struct SoftInstrumentSection: View {
                     }
                 }
                 if let e = soft.loadError { Text("⚠️ \(e)").font(.caption).foregroundStyle(.orange) }
-                if live.advanced { Text("Plays a software instrument from your MIDI keyboard. Sent to the call, and back to your headphones with almost no delay. Unplugging and replugging the keyboard is fine.")
+                if live.advanced { Text("Plays the plug-in from your MIDI keyboard. Unplugging and replugging the keyboard is fine.")
                     .font(.caption).foregroundStyle(.secondary) }
             }
         }
@@ -465,7 +477,7 @@ struct RoutingPane: View {
                     }
                 }
             } footer: {
-                Text("Where each input goes. Changes take effect while playing. Apps you add are kept out of the call; uncheck the box to keep any app out.")
+                Text("Where each input goes. Changes take effect while playing. Instruments and the software instrument come back to your headphones with almost no delay. Apps you add are kept out of the call; uncheck the box to keep any app out.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
